@@ -4,8 +4,8 @@
   "daily_minutes": 120,
   "c_review": {
     "enabled": true,
-    "url": "",
-    "site": "学校网站",
+    "url": "http://ctec-swjtu-edu-cn.vpn.swjtu.edu.cn:8118/train",
+    "site": "学校 C 语言实训平台",
     "minutes": 25,
     "topic": ""
   },

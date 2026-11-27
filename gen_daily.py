@@ -1504,6 +1504,8 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append(f"## {sec}. 🖥 C 语言每日复习（{c_rev['minutes']} 分钟 · 网页手写）")
         if c_rev["url"]:
             L.append(f"- [ ] **在 [{c_rev['site']}]({c_rev['url']}) 上做题，计时 {c_rev['minutes']} 分钟，做几道算几道**")
+            if "vpn." in c_rev["url"]:
+                L.append(f"      入口需要校园网或学校 VPN；打不开就先连 VPN 再点链接。")
         else:
             L.append(f"- [ ] **在{c_rev['site']}上做题，计时 {c_rev['minutes']} 分钟，做几道算几道**")
         if c_rev["topic"]:
