@@ -199,7 +199,7 @@ WEEKDAY_FOCUS = [
 DIFF_ZH = {"Easy": "简单", "Medium": "中等", "Hard": "困难"}
 
 
-def _c_review_cfg():
+def _c_review_cfg(d=None):
     """C 语言每日复习配置（学校网站，网页手写，标记 AC 即算过）。
 
     存在 plan_config.json 的 "c_review" 段，缺省全部给合理默认值：
@@ -208,7 +208,7 @@ def _c_review_cfg():
       site    : 网站/平台名，用于文案
       minutes : 时间盒（分钟），默认 25（即 20-30 分钟）
       topic   : 今天可选的复习主题（留空则不显示）
-      streak_required : 是否算进当日必做（默认 True）
+      disable_from : 从该日期起永久停掉 C 语言任务（含当天），例如期末考完后
     """
     cfg = {}
     try:
@@ -221,7 +221,10 @@ def _c_review_cfg():
         "site": str(cfg.get("site") or "学校网站").strip(),
         "minutes": int(cfg.get("minutes") or 25),
         "topic": str(cfg.get("topic") or "").strip(),
+        "disable_from": str(cfg.get("disable_from") or "").strip(),
     }
+    if out["disable_from"] and ((d or date.today()).isoformat() >= out["disable_from"]):
+        out["enabled"] = False
     return out
 
 
@@ -1388,6 +1391,20 @@ def next_resume_date(d):
         return None
 
 
+def _is_last_day_before_pause(d):
+    """d 是否是「暂停前最后一个活跃日」——即 d 本身不暂停、但 d+1 开始暂停。
+
+    这种情况即使 d 是周日，也照常出下一道新题（不进周日复习），
+    好让最后一次手写恰好落在暂停前，不浪费一天。
+    """
+    if pause_reason(d):
+        return False
+    try:
+        return bool(pause_reason(d + timedelta(days=1)))
+    except Exception:
+        return False
+
+
 def ml_sprint_day(d):
     """若 d 落在寒假 ML 冲刺区间内，返回当天的计划字典；否则返回 None。"""
     sc = ml_sprint_cfg()
@@ -1678,7 +1695,7 @@ def pick_question(d, state):
       4) 7~21天前做过且从未周日复习过的 Medium/Hard 题（艾宾浩斯间隔回顾）
     """
     is_sunday = d.weekday() == 6
-    if is_sunday and state["history"]:
+    if is_sunday and state["history"] and not _is_last_day_before_pause(d):
         today_iso = d.isoformat()
         week_ago = (d - timedelta(days=6)).isoformat()
         three_weeks_ago = (d - timedelta(days=21)).isoformat()
@@ -1863,7 +1880,7 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
             L.append(f"- [ ]（选做）**加练**：{bx}")
         L.append("")
     # C 语言每日复习（学校网站 · 网页手写 · 标记 AC 即算过 · 不补以前的）
-    c_rev = _c_review_cfg()
+    c_rev = _c_review_cfg(d)
     if c_rev["enabled"] and not only_ml:
         L.append(f"## {sec}. 🖥 C 语言每日复习（{c_rev['minutes']} 分钟 · 网页手写）")
         if c_rev["url"]:

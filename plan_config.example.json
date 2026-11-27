@@ -7,7 +7,8 @@
     "url": "http://ctec-swjtu-edu-cn.vpn.swjtu.edu.cn:8118/train",
     "site": "学校 C 语言实训平台",
     "minutes": 25,
-    "topic": ""
+    "topic": "",
+    "disable_from": "2027-01-14"
   },
   "ml_sprint": {
     "enabled": true,
@@ -20,7 +21,7 @@
     "enabled": true,
     "windows": [
       {
-        "from": "2026-12-15",
+        "from": "2026-12-14",
         "to": "2027-01-13",
         "reason": "期末复习（自己安排，1/4 开始考试）"
       }
