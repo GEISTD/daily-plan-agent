@@ -390,7 +390,13 @@ def ensure_lc_note(qmeta, topic, iso, prac_path):
 
 
 def _extract_user_code(prac_path):
-    """从练习文件中提取手写实现代码（若仍是初始 pass 模板则返回 None）。"""
+    """提取你手写的实现代码；仍是初始 pass 模板时返回 None。
+
+    注意：树/链表的辅助类（TreeNode/ListNode/build_tree...）排在 Solution 前面，
+    早期版本用第一个 class 匹配，会把辅助类误当成"已写"，导致归档记录里
+    "本地代码已编写"其实是假的。这里改为只看最后一个顶层 class（Solution 或设计题类），
+    并且要求类体里出现 pass 之外的实际语句。
+    """
     if not prac_path or not os.path.exists(prac_path):
         return None
     try:
@@ -401,17 +407,19 @@ def _extract_user_code(prac_path):
     marker = "# ---- 本地测试"
     idx = text.find(marker)
     body = text[:idx] if idx > 0 else text
-    m = re.search(r"^(class\s+\w+[\s\S]+)", body, re.MULTILINE)
-    if not m:
+    starts = [m.start() for m in re.finditer(r"^class\s+\w+", body, re.MULTILINE)]
+    if not starts:
         return None
-    code_block = m.group(1).strip()
-    # 去掉 docstring 和注释后看是否只有 class/def/pass
+    code_block = body[starts[-1]:].strip()
+    # 去掉 docstring / 注释 / def 签名，只看真正执行的语句
     stripped = re.sub(r'""".*?"""', "", code_block, flags=re.DOTALL)
+    stripped = re.sub(r"'''.*?'''", "", stripped, flags=re.DOTALL)
     meaningful = [
         ln.strip() for ln in stripped.splitlines()
         if ln.strip() and not ln.strip().startswith("#")
         and not ln.strip().startswith("class ")
         and not ln.strip().startswith("def ")
+        and not ln.strip().startswith("@")
     ]
     if not meaningful or meaningful == ["pass"]:
         return None
@@ -878,7 +886,20 @@ def lc_entry(qi):
     return LC_PLAN[qi % len(LC_PLAN)]
 
 # ---------- Python 基础营（暂替算法闯关，9 关走完后自动恢复 LeetCode） ----------
-PY_CAMP_DIR = os.environ.get("PY_CAMP_DIR") or r"D:\GEIST\learning-notes\python_basic"
+def _find_py_camp_dir():
+    """定位 Python 基础营目录：目录被改名过（python_basic → python），按候选名依次探测。"""
+    env = os.environ.get("PY_CAMP_DIR")
+    if env:
+        return env
+    base = LEARNING_NOTES_DIR if 'LEARNING_NOTES_DIR' in globals() else os.path.dirname(BASE)
+    for name in ("python", "python_basic"):
+        cand = os.path.join(base, name)
+        if os.path.exists(os.path.join(cand, "check.py")):
+            return cand
+    return os.path.join(base, "python")
+
+
+PY_CAMP_DIR = _find_py_camp_dir()
 
 
 def py_camp_status():
