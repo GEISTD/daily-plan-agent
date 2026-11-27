@@ -1330,7 +1330,62 @@ def ml_sprint_cfg():
         "start": str(cfg.get("start") or "2027-01-14"),
         "end": str(cfg.get("end") or "2027-02-25"),
         "minutes": int(cfg.get("minutes") or 180),
+        "only": bool(cfg.get("only", True)),
     }
+
+
+def plan_pause_cfg():
+    """读取『暂停生成计划』的日期窗口列表。
+
+    plan_config.json:
+      "plan_pause": {
+        "enabled": true,
+        "windows": [
+          {"from": "2026-12-15", "to": "2027-01-13", "reason": "期末复习（自己安排）"}
+        ]
+      }
+    窗口含首尾两天。窗口内不生成任何计划、不写桌面文件、不推进任何状态。
+    """
+    cfg = {}
+    try:
+        cfg = (load_plan_cfg() or {}).get("plan_pause") or {}
+    except Exception:
+        cfg = {}
+    if not cfg.get("enabled", True):
+        return []
+    out = []
+    for w in cfg.get("windows") or []:
+        try:
+            f = str(w.get("from") or "")
+            t = str(w.get("to") or "")
+            date.fromisoformat(f)
+            date.fromisoformat(t)
+        except Exception:
+            continue
+        out.append({"from": f, "to": t, "reason": str(w.get("reason") or "暂停")})
+    return out
+
+
+def pause_reason(d):
+    """若 d 落在任一暂停窗口内，返回暂停原因；否则返回 None。"""
+    iso = d.isoformat()
+    for w in plan_pause_cfg():
+        if w["from"] <= iso <= w["to"]:
+            return w["reason"]
+    return None
+
+
+def next_resume_date(d):
+    """暂停期结束后第一个恢复日（用于在最后一份计划里提醒）。"""
+    iso = d.isoformat()
+    later = [w["to"] for w in plan_pause_cfg() if w["to"] >= iso]
+    if not later:
+        return None
+    end = min(later)
+    try:
+        return (date.fromisoformat(end) + timedelta(days=1)).isoformat()
+    except Exception:
+        return None
 
 
 def ml_sprint_day(d):
@@ -1364,6 +1419,7 @@ def ml_sprint_day(d):
         "day_no": idx + 1,
         "day_total": len(ML_SPRINT),
         "sprint": True,
+        "only": sc["only"],
         "minutes": sc["minutes"],
         "light": light,
     }
@@ -1697,7 +1753,10 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
     hand, ai_help, grad = plan["hand"], plan["ai"], plan["grad"]
     py_on = bool(py_camp and not py_camp["all_done"]
                  and d.isoformat() <= state.get("py_camp_end", "9999-12-31"))
-    lc_on = bool(LC_FOCUS and lc and not py_on)
+    # ML 冲刺期间只学 ML：算法、C 语言、英语、原主线全部让路（用户自己练题找手感，不排）
+    only_ml = bool(plan.get("sprint") and plan.get("only"))
+    lc_on = bool(LC_FOCUS and lc and not py_on and not only_ml)
+    has_frag = not only_ml
     sec = 3 if (lc_on or py_on) else 2
     prac_full = os.path.join(PRAC_DIR, qfname) if qfname else ""
     ielts_file = latest_ielts_file()
@@ -1722,7 +1781,9 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append(f"## 1. 主任务（ML 从零 · 约 {plan.get('minutes', 180)} 分钟，当天必须有 commit）")
         L.append(f"- **今日 ML 任务（Day {plan['day_no']}/{plan['day_total']}）**：{main_task}")
         L.append(f"- 📚 **所属阶段**：{station}")
-        if plan.get("light"):
+        if only_ml:
+            L.append("- 🧭 寒假期间**只学 ML**：算法、C 语言、英语、原主线全部延后到开学，自己练题不算任务")
+        elif plan.get("light"):
             L.append(f"- 🧭 **原主线轻量回顾（周日 30 分钟）**：{plan['light']}")
         else:
             L.append("- 🧭 原主线（S2/S3/S5）已降为每周轻量，今天不用碰，周日回顾一次")
@@ -1803,7 +1864,7 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append("")
     # C 语言每日复习（学校网站 · 网页手写 · 标记 AC 即算过 · 不补以前的）
     c_rev = _c_review_cfg()
-    if c_rev["enabled"]:
+    if c_rev["enabled"] and not only_ml:
         L.append(f"## {sec}. 🖥 C 语言每日复习（{c_rev['minutes']} 分钟 · 网页手写）")
         if c_rev["url"]:
             L.append(f"- [ ] **在 [{c_rev['site']}]({c_rev['url']}) 上做题，计时 {c_rev['minutes']} 分钟，做几道算几道**")
@@ -1817,19 +1878,21 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append("- 🚫 不补以前的：只做今天的量，进度落后也不往回堆")
         L.append("")
         sec += 1
-    L.append(f"## {sec}. 碎片任务")
-    if not lc_on and not py_on:
-        L.append(f"- [ ] **算法手写 20min**：LeetCode {num}. {qname} [{diff}]（{qtag}）")
-        L.append(f"      练习文件已生成：`{prac_full}` —— 在 VS Code 打开手写，本地跑通看到 AC!（禁止纸上默写）")
-        if note_path:
-            L.append(f"      刷题笔记已就绪：`{note_path}` —— 记录思路/卡点/一句话总结（确认时自动标 AC）")
-        L.append(f"      题目链接：https://leetcode.cn/problems/{slug}/")
-    if sql_line:
-        L.append(f"- [ ] **{sql_line}**")
-    L.append(f"- [ ] **英语 30min（IELTS + 英文技术阅读）**：雅思同义替换/听读词汇整理（记录至 `{ielts_file}`）+ 1 篇英文技术文档/论文摘要")
-    L.append("")
-    next_no = sec + 1
-    if is_weekend and weekend:
+    if has_frag:
+        L.append(f"## {sec}. 碎片任务")
+        if not lc_on and not py_on:
+            L.append(f"- [ ] **算法手写 20min**：LeetCode {num}. {qname} [{diff}]（{qtag}）")
+            L.append(f"      练习文件已生成：`{prac_full}` —— 在 VS Code 打开手写，本地跑通看到 AC!（禁止纸上默写）")
+            if note_path:
+                L.append(f"      刷题笔记已就绪：`{note_path}` —— 记录思路/卡点/一句话总结（确认时自动标 AC）")
+            L.append(f"      题目链接：https://leetcode.cn/problems/{slug}/")
+        if sql_line:
+            L.append(f"- [ ] **{sql_line}**")
+        L.append(f"- [ ] **英语 30min（IELTS + 英文技术阅读）**：雅思同义替换/听读词汇整理（记录至 `{ielts_file}`）+ 1 篇英文技术文档/论文摘要")
+        L.append("")
+        sec += 1
+    next_no = sec
+    if is_weekend and weekend and not only_ml:
         w_title, w_body, w_deliver = weekend
         L.append(f"## {next_no}. 🎨 周末产出日（可视化产出 · 用上学过的知识）")
         L.append(f"- **{w_title}**")
@@ -1838,7 +1901,7 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append("- 硬性规则：图里的数字必须是本周手写代码真实跑出来的，不许编造/手绘数据")
         L.append("")
         next_no += 1
-    if is_sunday:
+    if is_sunday and not only_ml:
         L.append(f"## {next_no}. 周日特殊任务")
         L.append("- [ ] **重写日 30min**：把本周 AI 帮写最多的一段核心代码删掉，凭理解重写一遍")
         L.append("- [ ] **Demo Day 30min**：把上面周末产出日的作品录屏/GIF，写进 learning-notes/progress.md 产出墙")
@@ -1851,10 +1914,10 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
     L.append("")
     next_no += 1
 
-    # 知识点回顾：只在该题真的挂了知识点时出现
+    # 知识点回顾：只在该题真的挂了知识点时出现（ML 期间不排算法，跳过）
     k_topic = lc[0] if lc_on else ""
     main_k, rel_k = _knowledge_links(num, k_topic)
-    if main_k:
+    if main_k and not only_ml:
         L.append(f"## {next_no}. 知识点回顾（做完题花 3 分钟）")
         L.append(f"1. 打开 [[{main_k}]]，对照「识别信号」写一句：**这题为什么属于它**。")
         L.append(f"2. 对照「常见坑」自查：今天有没有踩到其中一条？踩到了就把当时的现象补进那一条下面。")
@@ -1866,20 +1929,39 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         next_no += 1
 
     L.append(f"## {next_no}. 完成后（确认归档）")
-    L.append("0. **一键开启工作台**：双击桌面「🚀开始今日学习」（或运行 `python gen_daily.py --open`），自动用 VS Code 打开本计划 + 练习 `.py` + 刷题笔记并打开网页题目")
-    if py_all:
-        L.append("1. `python check.py` 显示 9 关全 `[通过]`，主任务当天有 commit")
-    elif py_on:
-        L.append(f"1. 第 {py_camp['index']+1} 关全部 `[通过]`，主任务当天有 commit")
+    if only_ml:
+        L.append("1. 今天 ML 任务的手写部分跑通，并且当天有 commit")
+        L.append("- **C 语言／英语／算法**：寒假期间不排，延后到开学（自己练题不计入任务）")
     else:
-        L.append("1. 练习文件本地跑通看到 `AC!`，主任务当天有 commit")
-    if c_rev["enabled"]:
-        L.append(f"- **C 语言复习**：{c_rev['site']}上标记 AC 即可，不需要本地代码")
+        L.append("0. **一键开启工作台**：双击桌面「🚀开始今日学习」（或运行 `python gen_daily.py --open`），自动用 VS Code 打开本计划 + 练习 `.py` + 刷题笔记并打开网页题目")
+        if py_all:
+            L.append("1. `python check.py` 显示 9 关全 `[通过]`，主任务当天有 commit")
+        elif py_on:
+            L.append(f"1. 第 {py_camp['index']+1} 关全部 `[通过]`，主任务当天有 commit")
+        else:
+            L.append("1. 练习文件本地跑通看到 `AC!`，主任务当天有 commit")
+        if c_rev["enabled"]:
+            L.append(f"- **C 语言复习**：{c_rev['site']}上标记 AC 即可，不需要本地代码")
     L.append("2. **双击桌面「✅完成今日计划」**：自动验证本地 `AC!` → 勾选完成项并汇总今日各仓库 Git Commits → 归档至 `dailyPlan` 仓库并推进新题")
-    if py_all:
+    if only_ml:
+        L.append("3. ML 期间不推进算法题号；没做完就留着，第二天接着做同一天的任务")
+    elif py_all:
         L.append("3. 没做完也不影响明天：**明天自动回到 LeetCode 闯关**（今天能做几关就几关，进度已保存在代码里）")
     else:
         L.append("3. 没完成就不点确认：文件保留，明天继续攻克同一题（最小方案：练习文件写 1 行也是进步）")
+
+    # 最后一份计划：提醒接下来进入暂停期（期末复习），不生成任何计划
+    resume = next_resume_date(d)
+    if resume and not pause_reason(d):
+        try:
+            nxt = (d + timedelta(days=1)).isoformat()
+            r_next = pause_reason(date.fromisoformat(nxt))
+        except Exception:
+            r_next = None
+        if r_next:
+            L.append("")
+            L.append(f"> ⏸ **这是暂停前最后一份计划**：从 {nxt} 起暂停生成（{r_next}），"
+                     f"到 {resume} 自动恢复。期间你按自己的节奏复习，不需要点确认。")
     L.append("")
     L.append(f"---\n_由 gen_daily.py 于 {datetime.now().strftime('%Y-%m-%d %H:%M')} 自动生成_")
     return "\n".join(L)
@@ -1890,6 +1972,13 @@ def main(force=False):
     iso = today.isoformat()
     args = sys.argv[1:]
     force_regen = force or any(f in args for f in ("--regen", "--py-all", "--new-goal", "--import-plan", "--builtin"))
+
+    # 暂停期（如期末复习周）：不生成任何计划，不写桌面文件，不动状态
+    reason = pause_reason(today)
+    if reason and "--py-all" not in args:
+        print(f"PAUSED:{iso}:{reason}")
+        write_run_result({"result": "paused", "date": iso, "reason": reason})
+        return
 
     # 幂等：同一天重复运行不推进（连续打卡与题号由 --confirm 确认时结算）
     state["last_date"] = iso
@@ -1958,12 +2047,17 @@ def main(force=False):
     state["history"][iso]["py_stage"] = py_camp["name"] if py_on else ""
     round_no = state["q_index"] // len(LC_PLAN) + 1
     lc = lc_entry(qi)
-    if py_on:
+    plan = plan_of(today)
+    only_ml = bool(plan.get("sprint") and plan.get("only"))
+    if py_on or only_ml:
+        # ML 冲刺期间不排算法：不建练习骨架、不建刷题笔记
         path, qfname, note_path = None, "", None
     else:
         path, qfname = build_practice(qi, qmeta, today, review=review, round_no=round_no)
         note_path = ensure_lc_note(qmeta, lc[0], iso, path)
-    plan = plan_of(today)
+    # ML 期间标记 no_lc：确认归档时不得推进算法题号
+    if only_ml:
+        state["history"][iso]["no_lc"] = True
     weekend = weekend_project(today, plan["station"]) if today.weekday() >= 5 else None
     state["history"][iso]["station"] = plan["station"]
     md = build_md(today, plan, qmeta, qi, review, qfname, state, carry=carry, lc=lc, weekend=weekend, py_camp=py_camp, py_all=py_all, note_path=note_path)
@@ -2003,6 +2097,8 @@ def main(force=False):
             else:
                 f.write(f"{plan['station']}：Python 基础第 {py_camp['index']+1}/{py_camp['total']} 关"
                         f"（{py_camp['title']}）\n")
+        elif only_ml:
+            f.write(f"{plan['station']}：Day {plan['day_no']}/{plan['day_total']} {plan['main'][:28]}\n")
         else:
             f.write(f"{plan['station']}：{qnum}.{qname}（{'复习' if review else '新题'}）已就位\n")
 
@@ -2304,6 +2400,8 @@ def _practice_ac_status_for_date(iso, h_entry):
     """检测某日练习文件是否已本地跑通 AC!，返回简短状态文案。"""
     if h_entry.get("py_stage"):
         return f"🐍 Python 基础关（{h_entry['py_stage']}）已确认"
+    if h_entry.get("no_lc"):
+        return "🧠 ML 冲刺日：不排算法题（算法部分按计划延后）"
     qmeta = qmeta_of(h_entry["qi"])
     num, qname, slug = qmeta[0], qmeta[1], qmeta[2]
     prac_path, fname = _find_practice_file(iso, num, slug)
@@ -2372,6 +2470,11 @@ def confirm(past_only=False):
     并作废今天已自动生成的"延续计划"，使随后的重新生成按新题号出题。"""
     today = date.today()
     tiso = today.isoformat()
+    reason = pause_reason(today)
+    if reason and not past_only:
+        print(f"PAUSED:{reason}")
+        write_run_result({"result": "paused", "date": tiso, "reason": reason})
+        return
     state = load_state()
     pend = sorted(d for d, h in state["history"].items()
                   if h.get("status", "pending") == "pending")
@@ -2434,7 +2537,8 @@ def confirm(past_only=False):
     # （Python 基础关暂替期间不推进，避免把没做的题白白跳过）
     new_qi = [state["history"][d]["qi"] for d in arch
               if not state["history"][d].get("review")
-              and not state["history"][d].get("py_stage")]
+              and not state["history"][d].get("py_stage")
+              and not state["history"][d].get("no_lc")]
     if new_qi:
         state["q_index"] = max(state["q_index"], max(new_qi) + 1)
     state["streak"] = new_streak
@@ -2580,6 +2684,10 @@ def cmd_preview(args):
         d = date.fromisoformat(val) if val else date.today()
     except Exception:
         d = date.today()
+    reason = pause_reason(d)
+    if reason:
+        print(f"⏸ {d} 处于暂停期（{reason}）：不会生成任何计划。")
+        return
     st = load_state()
     qmeta, review, qi = pick_question(d, st)
     plan = plan_of(d)
@@ -2611,6 +2719,10 @@ def check_practice():
     if h.get("py_stage"):
         write_run_result({"check": "ac", "date": target_iso, "file": h["py_stage"], "q": "Python 基础关"})
         print("CHECK_STATUS:ac")
+        return
+    if h.get("no_lc"):
+        write_run_result({"check": "skip", "date": target_iso, "q": "ML 冲刺日（不排算法）"})
+        print("CHECK_STATUS:skip")
         return
     qmeta = qmeta_of(h["qi"])
     num, qname, slug = qmeta[0], qmeta[1], qmeta[2]
@@ -2918,6 +3030,11 @@ def cmd_open():
     """一键开启今日学习工作台：若今日未生成先生成 → VS Code 同时打开计划/练习.py/刷题笔记 → 浏览器打开题目页。"""
     import webbrowser
     tiso = date.today().isoformat()
+    reason = pause_reason(date.today())
+    if reason:
+        print(f"⏸ 今天处于暂停期（{reason}）：不生成计划，也不打开工作台。")
+        write_run_result({"result": "paused", "date": tiso, "reason": reason})
+        return
     st = load_state()
     if tiso not in st["history"]:
         main(force=True)

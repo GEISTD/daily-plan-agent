@@ -46,6 +46,12 @@ try {
         $runResult = [string]$rr.result
     } catch { Write-Log "last_run read failed: $_" }
 
+    # 暂停期（期末复习等）：不弹通知、不推送，安静退出
+    if ($runResult -eq "paused") {
+        Write-Log "paused: $($rr.reason)"
+        return
+    }
+
     # 2) Toast 通知（仅在今日首次新生成 "ok" 时弹窗，避免重复触发多次打扰）
     if ($runResult -eq "ok") {
         try {

@@ -68,6 +68,12 @@ if (-not $l1) {
     } catch { Write-Log "last_run read failed: $_" }
 }
 
+# 暂停期（期末复习等）：不归档、不弹通知，安静退出
+if ($rr -and $rr.result -eq "paused") {
+    Write-Log "confirm skipped: paused ($($rr.reason))"
+    exit 0
+}
+
 if ($l1) {
     # 互斥锁忙，直接弹 Toast
 } elseif ($null -eq $rr) {

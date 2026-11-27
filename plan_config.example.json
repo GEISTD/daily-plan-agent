@@ -13,7 +13,18 @@
     "enabled": true,
     "start": "2027-01-14",
     "end": "2027-02-25",
-    "minutes": 180
+    "minutes": 180,
+    "only": true
+  },
+  "plan_pause": {
+    "enabled": true,
+    "windows": [
+      {
+        "from": "2026-12-15",
+        "to": "2027-01-13",
+        "reason": "期末复习（自己安排，1/4 开始考试）"
+      }
+    ]
   },
   "llm": {
     "base_url": "https://api.deepseek.com",
