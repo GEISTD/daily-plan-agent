@@ -9,6 +9,12 @@
     "minutes": 25,
     "topic": ""
   },
+  "ml_sprint": {
+    "enabled": true,
+    "start": "2027-01-14",
+    "end": "2027-02-25",
+    "minutes": 180
+  },
   "llm": {
     "base_url": "https://api.deepseek.com",
     "api_key": "",

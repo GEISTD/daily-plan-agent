@@ -1086,9 +1086,295 @@ def stage_of(d):
             return (station, main, hand, ai, last_grad if grad == "同上" else grad)
     return ("计划外", "按 v3 计划复盘/休整（或提前开始下一阶段准备）", "复习本周手写代码", "—", "—")
 
-def plan_of(d):
-    """今日任务来源：自定义计划（plan_config.json mode=custom）或内置 STAGES。"""
+# ---------- 寒假 ML 从零冲刺（2027-01-14 ~ 2027-02-25，共 43 天，每天约 3 小时） ----------
+# 设计原则：从 Python 数据分析基础起步（NumPy → Pandas → 可视化 → 统计），
+# 再进经典 ML（回归 → 分类 → 树与集成 → 无监督 → 评估工程化）；
+# 每天都要「手写」核心部分，AI 只做对照/审查；每阶段末有一次复盘日。
+# 字段：(阶段, 主任务, 必须手写, 可交给 AI, 额外产出)
+ML_SPRINT = [
+    ("ML-00 环境与工具",
+     "环境搭建：装 numpy/pandas/matplotlib/jupyter，跑通第一个 notebook",
+     "记录环境版本、工作目录结构，确保能一条命令复现",
+     "排查环境报错、给出目录骨架",
+     "建 ml-from-zero 仓库，提交第一个 notebook"),
+    ("ML-00 环境与工具",
+     "工具流：Jupyter + VS Code + git 管理实验",
+     "把 Day1 的 notebook 整理成可重跑的脚本并提交",
+     "写 .gitignore / README 模板",
+     "为后续 42 天建好 data/ notes/ figures/ 目录"),
+    ("ML-01 NumPy 基础",
+     "ndarray：创建、shape/dtype、索引与切片",
+     "不用 for 循环完成 5 个数组变换练习",
+     "解释 view 与 copy 的区别",
+     "笔记里记 3 个最容易错的切片"),
+    ("ML-01 NumPy 基础",
+     "广播机制与向量化思维",
+     "同一计算分别用 for 和向量化实现并计时对比",
+     "检查广播维度是否合理",
+     "写 3 行「为什么快」的解释"),
+    ("ML-01 NumPy 基础",
+     "axis 聚合与布尔索引",
+     "手写均值/方差/标准化（不调用 np.mean）",
+     "对照官方文档核对结果",
+     "用 100×100 随机矩阵练手"),
+    ("ML-01 NumPy 基础",
+     "随机数与线性代数",
+     "手写矩阵乘、转置，用 lstsq 解线性方程",
+     "讲清 np.linalg 各函数用途",
+     "手推一次最小二乘正规方程"),
+    ("ML-01 NumPy 基础",
+     "实战：手写 KNN 距离矩阵",
+     "完整 KNN（距离 + 排序 + 投票），先写循环版",
+     "帮你改成向量化版本并对比耗时",
+     "在 iris 上跑出准确率"),
+    ("ML-01 NumPy 基础",
+     "阶段复盘：NumPy",
+     "不看笔记重写 Day7 的 KNN",
+     "出 10 道 NumPy 自测题",
+     "记录卡住的 3 个点"),
+    ("ML-02 Pandas 数据处理",
+     "Series/DataFrame 创建与索引（loc/iloc）",
+     "构造 DataFrame 并完成 10 个索引练习",
+     "解释 SettingWithCopyWarning 的成因",
+     "笔记记清 loc 与 iloc 的区别"),
+    ("ML-02 Pandas 数据处理",
+     "读写 CSV/Excel + 缺失值处理",
+     "读入一份真实 CSV，统计缺失率并处理",
+     "推荐 fillna / dropna 策略",
+     "找一份公开数据集存到 data/"),
+    ("ML-02 Pandas 数据处理",
+     "筛选、排序、apply/map",
+     "用 5 种方式筛出同一批行并比较",
+     "比较 apply 与向量化的性能差异",
+     "记录最快的写法"),
+    ("ML-02 Pandas 数据处理",
+     "groupby 聚合与透视表",
+     "按两个维度聚合，做出 3 张汇总表",
+     "解释 transform 与 agg 的区别",
+     "用真实数据集做分组统计"),
+    ("ML-02 Pandas 数据处理",
+     "merge/join/concat",
+     "把两份表按 3 种方式合并并验证行数变化",
+     "讲清 how 参数的四种含义",
+     "记录合并后行数异常的原因"),
+    ("ML-02 Pandas 数据处理",
+     "时间序列基础",
+     "to_datetime、按月重采样、滚动平均",
+     "解释 resample 与 rolling 的差异",
+     "画一张时间趋势图"),
+    ("ML-02 Pandas 数据处理",
+     "实战：完整清洗流程",
+     "从原始 CSV 到干净可分析表的全流程脚本",
+     "review 代码结构是否可复用",
+     "产出 data/clean.csv"),
+    ("ML-02 Pandas 数据处理",
+     "阶段复盘：Pandas",
+     "不看笔记重写 Day15 的清洗流程",
+     "出 10 道 Pandas 自测题",
+     "记录 3 个易错点"),
+    ("ML-03 可视化",
+     "matplotlib 基础：折线/散点/柱状/直方",
+     "用一份数据画出 4 种图",
+     "给出样式与配色建议",
+     "图片保存到 figures/"),
+    ("ML-03 可视化",
+     "matplotlib：子图、样式、保存",
+     "做一张 2×2 子图讲清一个数据故事",
+     "检查图例、标注是否清楚",
+     "图必须有标题/轴标签/图例"),
+    ("ML-03 可视化",
+     "可视化实战：清洗结果四联图",
+     "把 Day15 的数据做成四联图",
+     "检查可读性",
+     "产出 figures/day19_overview.png"),
+    ("ML-04 统计与概率直觉",
+     "描述统计：均值/中位数/方差/分位数/偏度",
+     "全部手写实现，再与 numpy 结果对比",
+     "解释偏度、峰度的含义",
+     "在真实数据上做描述统计表"),
+    ("ML-04 统计与概率直觉",
+     "分布：正态/二项/泊松、抽样与中心极限定理",
+     "模拟中心极限定理（不同 n 下的均值分布）",
+     "解释为什么 n 大就接近正态",
+     "画 3 张直方图对比"),
+    ("ML-04 统计与概率直觉",
+     "相关与因果：协方差、相关系数",
+     "手写皮尔逊相关系数",
+     "举「相关不等于因果」的真实例子",
+     "算数据集的相关系数矩阵"),
+    ("ML-04 统计与概率直觉",
+     "假设检验入门：t 检验与 p 值",
+     "手写双样本 t 检验",
+     "解释 p 值到底在说什么",
+     "对一个真实问题做检验并写结论"),
+    ("ML-04 统计与概率直觉",
+     "统计实战：CLT 模拟 + 可视化验证",
+     "完整脚本：模拟 → 统计 → 画图 → 下结论",
+     "检查结论是否严谨",
+     "产出 figures/day24_clt.png"),
+    ("ML-04 统计与概率直觉",
+     "阶段复盘：统计概念卡",
+     "做 20 张概念卡（定义 + 直觉 + 例子）",
+     "抽查你的表述是否准确",
+     "存到 notes/stat_cards.md"),
+    ("ML-05 线性回归",
+     "最小二乘推导 + 正规方程",
+     "推导并实现正规方程解",
+     "逐步检查推导有没有跳步",
+     "与 np.linalg.lstsq 对比"),
+    ("ML-05 线性回归",
+     "梯度下降实现",
+     "手写 GD 训练循环（含学习率实验）",
+     "解释学习率过大/过小的现象",
+     "画出损失曲线"),
+    ("ML-05 线性回归",
+     "特征缩放与正则化 L1/L2",
+     "实现 Ridge/Lasso 的惩罚项",
+     "解释为什么 L1 会产生稀疏解",
+     "对比三种设置的结果"),
+    ("ML-05 线性回归",
+     "真实数据集评估",
+     "训练 → 预测 → 算 R² / RMSE",
+     "解释两个指标各自的含义",
+     "写 5 行结论"),
+    ("ML-05 线性回归",
+     "阶段复盘：与 sklearn 对比",
+     "同一份数据用自己实现 vs sklearn 各跑一遍",
+     "分析误差来源",
+     "差异在 1e-6 以内算成功"),
+    ("ML-06 逻辑回归与分类",
+     "sigmoid、BCE 损失、梯度推导",
+     "推导 BCE 梯度并实现",
+     "检查矩阵维度是否对得上",
+     "与数值梯度对比验证"),
+    ("ML-06 逻辑回归与分类",
+     "训练循环与决策边界",
+     "完整训练 + 画决策边界",
+     "给出超参建议",
+     "在 make_moons 上验证"),
+    ("ML-06 逻辑回归与分类",
+     "分类评估：混淆矩阵/精确率/召回率/F1/ROC-AUC",
+     "全部手写实现",
+     "解释阈值如何影响这些指标",
+     "画出 ROC 曲线"),
+    ("ML-06 逻辑回归与分类",
+     "类别不平衡与阈值选择",
+     "在不平衡数据上选一个合适阈值",
+     "讲清 PR 曲线与 ROC 的取舍",
+     "写 3 行结论"),
+    ("ML-06 逻辑回归与分类",
+     "阶段复盘：乳腺癌数据集端到端",
+     "清洗 → 标准化 → 训练 → 评估全流程",
+     "review 流程里有没有数据泄漏",
+     "写一份 1 页小报告"),
+    ("ML-07 树模型与集成",
+     "决策树：信息增益/基尼 + 手写分裂",
+     "手写一次最优分裂的选择过程",
+     "解释树为什么会过拟合",
+     "在小数据集上画出一棵树"),
+    ("ML-07 树模型与集成",
+     "随机森林：原理 + sklearn 实战",
+     "手写 bagging 伪代码并验证效果",
+     "给出调参建议",
+     "对比单树与森林的分数"),
+    ("ML-07 树模型与集成",
+     "梯度提升 / XGBoost / LightGBM 概念",
+     "用 LightGBM 跑一次完整训练",
+     "解释 boosting 与 bagging 的区别",
+     "记录调参前后的分数变化"),
+    ("ML-07 树模型与集成",
+     "特征重要性 + SHAP 入门",
+     "算特征重要性并排序",
+     "解释 SHAP 值在说什么",
+     "画一张重要性图"),
+    ("ML-08 无监督",
+     "K-means：手写聚类 + 肘部法",
+     "完整 K-means（含质心更新）",
+     "解释初始化对结果的影响",
+     "选 k 并画图"),
+    ("ML-08 无监督",
+     "PCA：推导 + 降维可视化",
+     "手写 PCA（协方差 → 特征值分解 → 投影）",
+     "检查特征值顺序与符号",
+     "二维可视化结果"),
+    ("ML-09 评估与工程化",
+     "交叉验证、数据泄漏、Pipeline",
+     "写一个 5 折交叉验证 + Pipeline",
+     "检查是否存在数据泄漏",
+     "把前面所有模型统一到一个脚本"),
+    ("ML-09 评估与工程化",
+     "总复盘：完整项目报告",
+     "数据 → 特征 → 模型 → 评估 → 结论 全程自己走",
+     "润色报告结构与图表排版",
+     "产出 ml-from-zero/README + 项目报告"),
+]
+
+# 寒假期间「原主线降为每周轻量」：每周日花 30 分钟轮换回顾一项
+ML_LIGHT_REVIEW = [
+    "S2 PyTorch：重读自己的 CNN 训练循环，确认早停与学习率调度还能默写",
+    "S3 Transformer：重读手写的缩放点积注意力，遮住代码默写一遍 Q/K/V 计算",
+    "S2 收尾：检查 CIFAR10 误差分析报告的图表是否还讲得清",
+    "S5 RAG：重读分块器与 TF-IDF baseline 笔记，写下今天会怎么改进",
+]
+
+
+def ml_sprint_cfg():
+    """读取寒假 ML 冲刺配置；默认 2027-01-14 ~ 2027-02-25。"""
+    cfg = {}
+    try:
+        cfg = (load_plan_cfg() or {}).get("ml_sprint") or {}
+    except Exception:
+        cfg = {}
+    return {
+        "enabled": bool(cfg.get("enabled", True)),
+        "start": str(cfg.get("start") or "2027-01-14"),
+        "end": str(cfg.get("end") or "2027-02-25"),
+        "minutes": int(cfg.get("minutes") or 180),
+    }
+
+
+def ml_sprint_day(d):
+    """若 d 落在寒假 ML 冲刺区间内，返回当天的计划字典；否则返回 None。"""
+    sc = ml_sprint_cfg()
+    if not sc["enabled"]:
+        return None
     iso = d.isoformat()
+    if not (sc["start"] <= iso <= sc["end"]):
+        return None
+    try:
+        start = date.fromisoformat(sc["start"])
+    except Exception:
+        return None
+    idx = (d - start).days
+    if idx < 0 or idx >= len(ML_SPRINT):
+        return None
+    phase, main, hand, ai, extra = ML_SPRINT[idx]
+    light = None
+    if d.weekday() == 6:  # 周日做一次原主线轻量回顾
+        week_no = d.isocalendar()[1]
+        light = ML_LIGHT_REVIEW[week_no % len(ML_LIGHT_REVIEW)]
+    return {
+        "station": phase,
+        "main": main,
+        "hand": hand,
+        "ai": ai,
+        "grad": "每个阶段末的复盘日能不看笔记重写该阶段核心代码",
+        "extra": extra,
+        "goal": "寒假从 0 自学 ML（Python 数据分析 → 经典机器学习）",
+        "day_no": idx + 1,
+        "day_total": len(ML_SPRINT),
+        "sprint": True,
+        "minutes": sc["minutes"],
+        "light": light,
+    }
+
+
+def plan_of(d):
+    """今日任务来源：ML 寒假冲刺 > 自定义计划（mode=custom）> 内置 STAGES。"""
+    iso = d.isoformat()
+    spr = ml_sprint_day(d)
+    if spr:
+        return spr
     cfg = load_plan_cfg()
     if cfg.get("mode") == "custom" and cfg.get("days"):
         days = cfg["days"]
@@ -1406,7 +1692,7 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
     qtag = "复习重做" if review else f"第 {qi+1}/{len(LC_PLAN)} 关（第 {round_no} 轮）"
     is_sunday = d.weekday() == 6
     is_weekend = d.weekday() >= 5
-    sql_line = plan.get("extra") or None
+    sql_line = None if plan.get("sprint") else (plan.get("extra") or None)
     station, main_task = plan["station"], plan["main"]
     hand, ai_help, grad = plan["hand"], plan["ai"], plan["grad"]
     py_on = bool(py_camp and not py_camp["all_done"]
@@ -1432,15 +1718,29 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append("> ⚠️ 有未确认的遗留计划：" + "、".join(carry) +
                  "。完成后双击桌面「✅完成今日计划」一并归档；未确认前不推进新题。")
         L.append("")
-    L.append("## 1. 主任务（45-90 分钟，当天必须有 commit；课程/考试周优先保 GPA）")
-    L.append(f"- **本周主线**：{main_task}")
-    if not plan.get("goal"):
-        wf_title, wf_desc = WEEKDAY_FOCUS[d.weekday()]
-        L.append(f"- 📅 **今日推进重点（{wf_title}）**：{wf_desc}")
-    L.append(f"- ✍️ **必须手写**：{hand}")
-    L.append(f"- 🤖 **可交给 AI**：{ai_help}")
-    L.append(f"- 🎯 **本站毕业标准**：{grad}")
-    L.append("")
+    if plan.get("sprint"):
+        L.append(f"## 1. 主任务（ML 从零 · 约 {plan.get('minutes', 180)} 分钟，当天必须有 commit）")
+        L.append(f"- **今日 ML 任务（Day {plan['day_no']}/{plan['day_total']}）**：{main_task}")
+        L.append(f"- 📚 **所属阶段**：{station}")
+        if plan.get("light"):
+            L.append(f"- 🧭 **原主线轻量回顾（周日 30 分钟）**：{plan['light']}")
+        else:
+            L.append("- 🧭 原主线（S2/S3/S5）已降为每周轻量，今天不用碰，周日回顾一次")
+        L.append(f"- ✍️ **必须手写**：{hand}")
+        L.append(f"- 🤖 **可交给 AI**：{ai_help}")
+        L.append(f"- 📦 **今日产出**：{plan.get('extra') or '（按任务要求产出）'}")
+        L.append(f"- 🎯 **阶段验收**：{grad}")
+        L.append("")
+    else:
+        L.append("## 1. 主任务（45-90 分钟，当天必须有 commit；课程/考试周优先保 GPA）")
+        L.append(f"- **本周主线**：{main_task}")
+        if not plan.get("goal"):
+            wf_title, wf_desc = WEEKDAY_FOCUS[d.weekday()]
+            L.append(f"- 📅 **今日推进重点（{wf_title}）**：{wf_desc}")
+        L.append(f"- ✍️ **必须手写**：{hand}")
+        L.append(f"- 🤖 **可交给 AI**：{ai_help}")
+        L.append(f"- 🎯 **本站毕业标准**：{grad}")
+        L.append("")
     if py_on:
         idx = py_camp["index"]
         if py_all:
@@ -1476,7 +1776,10 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
     elif lc_on:
         topic, _, extras = lc
         main_k, rel_k = _knowledge_links(num, topic)
-        L.append("## 2. 算法闯关（30-40 分钟）")
+        if plan.get("sprint"):
+            L.append("## 2. 算法保持手感（20 分钟 · 选做，不打断 ML 主任务）")
+        else:
+            L.append("## 2. 算法闯关（30-40 分钟）")
         L.append(f"**今日主题：{topic}** ｜ {qtag}")
         if main_k:
             kn = f"**今日知识点：[[{main_k}]]**"
