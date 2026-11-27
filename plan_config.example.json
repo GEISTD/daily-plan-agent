@@ -1,10 +1,17 @@
 {
   "mode": "builtin",
-  "background": "在这里填写你的背景（专业/基础/方向），会作为 LLM 生成计划的上下文",
+  "background": "大二计算机专业学生，有 C/C++ 基础，正在系统学习 AI 方向（Python/NumPy/PyTorch/机器学习），CET-6 水平",
   "daily_minutes": 120,
+  "c_review": {
+    "enabled": true,
+    "url": "",
+    "site": "学校网站",
+    "minutes": 25,
+    "topic": ""
+  },
   "llm": {
     "base_url": "https://api.deepseek.com",
-    "api_key": "在这里填写你的 API Key（或设环境变量 LLM_API_KEY）",
+    "api_key": "",
     "model": "deepseek-chat"
   }
 }

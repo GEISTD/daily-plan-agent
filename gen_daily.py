@@ -199,6 +199,32 @@ WEEKDAY_FOCUS = [
 DIFF_ZH = {"Easy": "简单", "Medium": "中等", "Hard": "困难"}
 
 
+def _c_review_cfg():
+    """C 语言每日复习配置（学校网站，网页手写，标记 AC 即算过）。
+
+    存在 plan_config.json 的 "c_review" 段，缺省全部给合理默认值：
+      enabled : 是否每天排这个任务（默认 True）
+      url     : 学校网站的复习入口，留空则只写"打开学校网站"
+      site    : 网站/平台名，用于文案
+      minutes : 时间盒（分钟），默认 25（即 20-30 分钟）
+      topic   : 今天可选的复习主题（留空则不显示）
+      streak_required : 是否算进当日必做（默认 True）
+    """
+    cfg = {}
+    try:
+        cfg = (load_plan_cfg() or {}).get("c_review") or {}
+    except Exception:
+        cfg = {}
+    out = {
+        "enabled": bool(cfg.get("enabled", True)),
+        "url": str(cfg.get("url") or "").strip(),
+        "site": str(cfg.get("site") or "学校网站").strip(),
+        "minutes": int(cfg.get("minutes") or 25),
+        "topic": str(cfg.get("topic") or "").strip(),
+    }
+    return out
+
+
 def latest_ielts_file():
     """查找 learning-notes/IELTS/ 下最新的 week*.md 笔记路径。"""
     if not os.path.isdir(IELTS_DIR):
@@ -1472,6 +1498,20 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
             bx = "　｜　".join(f"[LC {n}. {t} [{df}]](https://leetcode.cn/problems/{s}/)" for n, t, s, df in bonus)
             L.append(f"- [ ]（选做）**加练**：{bx}")
         L.append("")
+    # C 语言每日复习（学校网站 · 网页手写 · 标记 AC 即算过 · 不补以前的）
+    c_rev = _c_review_cfg()
+    if c_rev["enabled"]:
+        L.append(f"## {sec}. 🖥 C 语言每日复习（{c_rev['minutes']} 分钟 · 网页手写）")
+        if c_rev["url"]:
+            L.append(f"- [ ] **在 [{c_rev['site']}]({c_rev['url']}) 上做题，计时 {c_rev['minutes']} 分钟，做几道算几道**")
+        else:
+            L.append(f"- [ ] **在{c_rev['site']}上做题，计时 {c_rev['minutes']} 分钟，做几道算几道**")
+        if c_rev["topic"]:
+            L.append(f"- 📌 今日复习主题：**{c_rev['topic']}**")
+        L.append("- ✅ 判定标准：网页上**标记 AC 就算过**，不要求本地再写一遍")
+        L.append("- 🚫 不补以前的：只做今天的量，进度落后也不往回堆")
+        L.append("")
+        sec += 1
     L.append(f"## {sec}. 碎片任务")
     if not lc_on and not py_on:
         L.append(f"- [ ] **算法手写 20min**：LeetCode {num}. {qname} [{diff}]（{qtag}）")
@@ -1528,6 +1568,8 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
         L.append(f"1. 第 {py_camp['index']+1} 关全部 `[通过]`，主任务当天有 commit")
     else:
         L.append("1. 练习文件本地跑通看到 `AC!`，主任务当天有 commit")
+    if c_rev["enabled"]:
+        L.append(f"- **C 语言复习**：{c_rev['site']}上标记 AC 即可，不需要本地代码")
     L.append("2. **双击桌面「✅完成今日计划」**：自动验证本地 `AC!` → 勾选完成项并汇总今日各仓库 Git Commits → 归档至 `dailyPlan` 仓库并推进新题")
     if py_all:
         L.append("3. 没做完也不影响明天：**明天自动回到 LeetCode 闯关**（今天能做几关就几关，进度已保存在代码里）")
@@ -2192,6 +2234,57 @@ def cmd_import_plan(args):
     print_cfg_summary(cfg)
     main()
 
+def cmd_reopen(args):
+    """把某天已归档的计划重新打开（改回 pending 并重新生成）。
+    用于给当天补上新增的任务项（如 C 语言复习），不会重复计算打卡。用法: --reopen [YYYY-MM-DD]"""
+    val = arg_value(args, "--reopen")
+    try:
+        d = date.fromisoformat(val) if val else date.today()
+    except Exception:
+        d = date.today()
+    iso = d.isoformat()
+    st = load_state()
+    h = st["history"].get(iso)
+    if not h:
+        print(f"{iso} 没有计划记录，无需重新打开")
+        return
+    if h.get("status") != "done":
+        print(f"{iso} 当前不是已完成状态，直接 --regen 即可")
+        return
+    src = os.path.join(REPO_DONE, iso[:7], f"{iso}.md")
+    dst = os.path.join(REPO_PLANS, f"{iso}.md")
+    if os.path.exists(src):
+        os.replace(src, dst)
+    if OBS_ENABLED:
+        obs_done = os.path.join(OBS_DONE, iso[:7], f"{iso}.md")
+        try:
+            if os.path.exists(obs_done):
+                os.remove(obs_done)
+        except Exception:
+            pass
+    h["status"] = "pending"
+    save_state(st)
+    print(f"[OK] 已重新打开 {iso}，正在按新格式重新生成…")
+    main(force=True)
+
+
+def cmd_preview(args):
+    """只渲染计划到终端，不写文件、不改 state（用于检查改动效果）。用法: --preview [YYYY-MM-DD]"""
+    val = arg_value(args, "--preview")
+    try:
+        d = date.fromisoformat(val) if val else date.today()
+    except Exception:
+        d = date.today()
+    st = load_state()
+    qmeta, review, qi = pick_question(d, st)
+    plan = plan_of(d)
+    lc = lc_entry(qi)
+    qfname = f"{d.strftime('%m-%d')}_lc{qmeta[0]}_{qmeta[2]}{'_review' if review else ''}.py"
+    weekend = weekend_project(d, plan["station"]) if d.weekday() >= 5 else None
+    print(build_md(d, plan, qmeta, qi, review, qfname, st, lc=lc,
+                   weekend=weekend, py_camp=py_camp_status()))
+
+
 def cmd_show_plan():
     cfg = load_plan_cfg()
     print_cfg_summary(cfg)
@@ -2615,5 +2708,9 @@ if __name__ == "__main__":
         main(force=True)
     elif "--show-plan" in args:
         cmd_show_plan()
+    elif "--preview" in args:
+        cmd_preview(args)
+    elif "--reopen" in args:
+        cmd_reopen(args)
     else:
         main()
