@@ -1983,8 +1983,13 @@ def build_md(d, plan, qmeta, qi, review, qfname, state, carry=None, lc=None, wee
     L.append(f"---\n_由 gen_daily.py 于 {datetime.now().strftime('%Y-%m-%d %H:%M')} 自动生成_")
     return "\n".join(L)
 
+# 供 --ahead 使用：强制把「今天」当成某一天来生成（不影响 last_date）
+_FORCE_DATE = None
+
+
 def main(force=False):
-    today = date.today()
+    real_today = date.today()
+    today = _FORCE_DATE or real_today
     state = load_state()
     iso = today.isoformat()
     args = sys.argv[1:]
@@ -1998,7 +2003,8 @@ def main(force=False):
         return
 
     # 幂等：同一天重复运行不推进（连续打卡与题号由 --confirm 确认时结算）
-    state["last_date"] = iso
+    # 提前生成（--ahead）时不要把 last_date 写成未来日期
+    state["last_date"] = real_today.isoformat()
 
     # 今天已确认归档：重启 / 重复触发不得再生成（防止"已完成的任务复活"）
     # 例外：--py-all 冲刺日需要主动覆盖今天（已归档的日子也拦）；--regen 只能刷新未确认的当天，不会复活已归档日
@@ -2009,6 +2015,9 @@ def main(force=False):
 
     plan_path = os.path.join(REPO_PLANS, f"{iso}.md")
     dp = os.path.join(desktop_dir(), f"学习计划_{iso}.md")
+    # 提前做过的那一天：桌面不再出现这份计划（避免已经做过的任务在当天又冒出来）
+    _h0 = state["history"].get(iso) or {}
+    skip_desktop = bool(_h0.get("ahead_from") and iso > str(_h0.get("ahead_from")))
 
     # 同一天已生成过且未加 --regen：保持已有计划文件时间戳不变（避免一天内重复触发产生二次 git commit 和二次弹窗）
     if (not force_regen
@@ -2021,7 +2030,13 @@ def main(force=False):
         round_no = state["q_index"] // len(LC_PLAN) + 1
         if not h.get("py_stage"):
             build_practice(qi, qmeta, today, review=review, round_no=round_no)
-        if not os.path.exists(dp):
+        if skip_desktop:
+            if os.path.exists(dp):
+                try:
+                    os.remove(dp)
+                except Exception:
+                    pass
+        elif not os.path.exists(dp):
             try:
                 with open(plan_path, "r", encoding="utf-8") as rf, open(dp, "w", encoding="utf-8") as wf:
                     wf.write(rf.read())
@@ -2075,6 +2090,10 @@ def main(force=False):
     # ML 期间标记 no_lc：确认归档时不得推进算法题号
     if only_ml:
         state["history"][iso]["no_lc"] = True
+    # 提前生成（--ahead）：记录来源日，后续那天不再往桌面生成计划
+    if today > real_today:
+        state["history"][iso]["ahead"] = True
+        state["history"][iso]["ahead_from"] = real_today.isoformat()
     weekend = weekend_project(today, plan["station"]) if today.weekday() >= 5 else None
     state["history"][iso]["station"] = plan["station"]
     md = build_md(today, plan, qmeta, qi, review, qfname, state, carry=carry, lc=lc, weekend=weekend, py_camp=py_camp, py_all=py_all, note_path=note_path)
@@ -2083,12 +2102,21 @@ def main(force=False):
         f.write(md)
 
     desktop_ok = False
-    try:
-        with open(dp, "w", encoding="utf-8") as f:
-            f.write(md)
-        desktop_ok = True
-    except Exception as e:
-        print("desktop write failed:", e, file=sys.stderr)
+    if skip_desktop:
+        # 提前做过的那一天：桌面上不留这份计划
+        if os.path.exists(dp):
+            try:
+                os.remove(dp)
+            except Exception:
+                pass
+        print(f"desktop: skipped (ahead from {_h0.get('ahead_from')})")
+    else:
+        try:
+            with open(dp, "w", encoding="utf-8") as f:
+                f.write(md)
+            desktop_ok = True
+        except Exception as e:
+            print("desktop write failed:", e, file=sys.stderr)
 
     # Obsidian 库镜像：计划 md（带 YAML frontmatter）+ 手写练习骨架 + 脚本/状态副本
     _lc_topic = lc[0] if lc else None
@@ -2366,7 +2394,7 @@ def sync_obsidian_scripts():
     names = ("gen_daily.py", "knowledge_map.py", "graph_links.py",
              "obsidian_sync.py", "build_manifest.py", "obsidian_manifest.json",
              "run_daily.ps1", "done.ps1", "commit_evening.ps1",
-             "install_task.ps1", "open_daily.ps1", "remind_evening.ps1", "sync_all.ps1",
+             "install_task.ps1", "open_daily.ps1", "ahead.ps1", "remind_evening.ps1", "sync_all.ps1",
              "silent_runner.vbs", ".gitignore",
              "state.json", "plan_config.json", "last_summary.txt", "last_run.json")
     for name in names:
@@ -2495,7 +2523,7 @@ def confirm(past_only=False):
     state = load_state()
     pend = sorted(d for d, h in state["history"].items()
                   if h.get("status", "pending") == "pending")
-    arch = [d for d in pend if (d < tiso or not past_only)]
+    arch = [d for d in pend if d <= tiso and (d < tiso or not past_only)]
     if not arch:
         # 兜底：若今天计划尚未生成（如睡眠唤醒漏跑任务），双击「完成今日计划」自动补生成今日计划
         if not past_only and tiso not in state["history"]:
@@ -2692,6 +2720,49 @@ def cmd_reopen(args):
     save_state(st)
     print(f"[OK] 已重新打开 {iso}，正在按新格式重新生成…")
     main(force=True)
+
+
+def cmd_ahead(args):
+    """提前生成未来某天的计划（默认明天）。用法: --ahead [1|2|3]
+    已确认过当天任务后再用；生成后那天不会再往桌面放计划。
+    """
+    global _FORCE_DATE
+    raw = arg_value(args, "--ahead", "1")
+    try:
+        n = int(raw)
+    except Exception:
+        n = 1
+    n = max(1, min(n, 3))
+    real = date.today()
+    target = real + timedelta(days=n)
+    tiso = target.isoformat()
+
+    reason = pause_reason(target)
+    if reason:
+        print(f"⏸ {tiso} 处于暂停期（{reason}），不能提前生成。")
+        return
+    st = load_state()
+    h_today = st["history"].get(real.isoformat()) or {}
+    if h_today.get("status") == "pending":
+        print(f"今天的计划还没确认。提前生成会把同一道题重复排一遍，"
+              f"请先双击「✅完成今日计划」确认今天的任务。")
+        return
+    if tiso in st["history"]:
+        cur = st["history"][tiso]
+        print(f"{tiso} 已经有计划（状态：{cur.get('status')}），不重复生成。")
+        return
+
+    print(f"正在提前生成 {tiso} 的计划（比今天晚 {n} 天）…")
+    _FORCE_DATE = target
+    try:
+        main(force=True)
+    finally:
+        _FORCE_DATE = None
+    st2 = load_state()
+    ent = st2["history"].get(tiso) or {}
+    if ent.get("ahead"):
+        print(f"[OK] 已提前生成 {tiso}：确认时照常双击「✅完成今日计划」；"
+              f"到了那天不会再往桌面放计划文件。")
 
 
 def cmd_preview(args):
@@ -3043,17 +3114,24 @@ def cmd_sync_obsidian(args):
                       "plans": n_plan, "done": n_done, "practice": n_prac, "ielts": n_ielts})
 
 
-def cmd_open():
-    """一键开启今日学习工作台：若今日未生成先生成 → VS Code 同时打开计划/练习.py/刷题笔记 → 浏览器打开题目页。"""
+def cmd_open(args=None):
+    """一键开启今日学习工作台：若今日未生成先生成 → VS Code 同时打开计划/练习.py/刷题笔记 → 浏览器打开题目页。
+    用法: --open [YYYY-MM-DD]（不给日期就是今天，可用来打开提前生成的那一天）
+    """
     import webbrowser
-    tiso = date.today().isoformat()
-    reason = pause_reason(date.today())
+    val = arg_value(args or [], "--open")
+    try:
+        target = date.fromisoformat(val) if val else date.today()
+    except Exception:
+        target = date.today()
+    tiso = target.isoformat()
+    reason = pause_reason(target)
     if reason:
-        print(f"⏸ 今天处于暂停期（{reason}）：不生成计划，也不打开工作台。")
+        print(f"⏸ {tiso} 处于暂停期（{reason}）：不生成计划，也不打开工作台。")
         write_run_result({"result": "paused", "date": tiso, "reason": reason})
         return
     st = load_state()
-    if tiso not in st["history"]:
+    if tiso not in st["history"] and target == date.today():
         main(force=True)
         st = load_state()
     h = st["history"].get(tiso) or {}
@@ -3132,7 +3210,9 @@ if __name__ == "__main__":
     elif "--mark-review" in args:
         cmd_mark_review(args)
     elif "--open" in args:
-        cmd_open()
+        cmd_open(args)
+    elif "--ahead" in args:
+        cmd_ahead(args)
     elif "--stats" in args:
         cmd_stats()
     elif "--new-goal" in args:
