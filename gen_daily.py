@@ -2511,11 +2511,10 @@ def _finalize_archived_md(iso, dst_path, streak, h_entry):
 
 # ---------- 确认归档（done.ps1 调用：--confirm）----------
 def _streak_kept_despite_gap(state, last_iso, today):
-    """判断从 last_iso 到 today 之间是否「没有真正漏打卡」。
+    """（保留兼容）判断从 last_iso 到 today 之间是否「没有真正漏打卡」。
 
-    场景：提前把第二天、第三天的任务做了，但那几天没再点「完成」，
-    导致上次确认日不是昨天。只要中间每一天的计划都已经是 done，
-    就算作连续（暂停日不计），不重置天数。
+    新逻辑已改为按「完成的计划日期」推进（见 _advance_streak），
+    这里保留给旧数据/外部调用兜底。
     """
     if not last_iso:
         return False
@@ -2534,6 +2533,83 @@ def _streak_kept_despite_gap(state, last_iso, today):
             checked += 1
         d += timedelta(days=1)
     return checked > 0
+
+
+def streak_anchor(state):
+    """连续打卡的当前锚点（已经算进去的最后一个计划日期）。"""
+    su = state.get("streak_until")
+    if su:
+        return su
+    done = sorted(d for d, h in state["history"].items()
+                  if h.get("status") == "done")
+    return done[-1] if done else None
+
+
+def _advance_streak(state, arch):
+    """按「完成的计划日期」推进连续打卡：
+
+    - 新归档的日期正好接在锚点后面 → +1
+    - 中间隔了几天，但那几天都已完成（提前做的）或处于暂停期 → 仍然 +1
+    - 中间真的有一天没完成 → 重置为 1
+    - 归档的是锚点之前/当天的日期 → 不重复计数
+    """
+    cur = int(state.get("streak", 0) or 0)
+    anchor_iso = streak_anchor(state)
+    anchor = date.fromisoformat(anchor_iso) if anchor_iso else None
+
+    for iso in sorted(arch):
+        try:
+            dd = date.fromisoformat(iso)
+        except Exception:
+            continue
+        if anchor is not None and dd <= anchor:
+            continue          # 已经算过，或补归档旧计划
+        if anchor is None:
+            cur = 1
+            anchor = dd
+            continue
+        # 检查锚点与 dd 之间有没有断档
+        ok = True
+        x = anchor + timedelta(days=1)
+        while x < dd:
+            if not pause_reason(x):
+                ent = state["history"].get(x.isoformat()) or {}
+                if ent.get("status") != "done":
+                    ok = False
+                    break
+            x += timedelta(days=1)
+        cur = (cur + 1) if ok else 1
+        anchor = dd
+
+    if anchor is not None:
+        state["streak_until"] = anchor.isoformat()
+    state["streak"] = cur
+    return cur
+
+
+def recount_streak(state):
+    """从 history 里的 done 日期重算连续天数（跳过暂停日），并写回 state。"""
+    done = set(d for d, h in state["history"].items() if h.get("status") == "done")
+    if not done:
+        state["streak"] = 0
+        state["streak_until"] = None
+        return 0
+    cur = date.fromisoformat(max(done))
+    anchor = cur.isoformat()
+    cnt = 0
+    d = cur
+    for _ in range(3000):
+        if pause_reason(d):
+            d -= timedelta(days=1)
+            continue
+        if d.isoformat() in done:
+            cnt += 1
+        else:
+            break
+        d -= timedelta(days=1)
+    state["streak"] = cnt
+    state["streak_until"] = anchor
+    return cnt
 
 
 def confirm(past_only=False):
@@ -2569,18 +2645,13 @@ def confirm(past_only=False):
         print("NOTHING_PENDING")
         write_run_result({"result": "nothing_pending"})
         return
-    # 先计算本次确认后的最新 streak，以便写入归档结算记录
-    last = state.get("last_confirm")
-    if last == tiso:
-        new_streak = state.get("streak", 1)
-    elif last == (today - timedelta(days=1)).isoformat():
-        new_streak = state.get("streak", 0) + 1
-    elif _streak_kept_despite_gap(state, last, today):
-        # 中间几天虽然没点「完成」，但计划都已经（提前）做完了 → 打卡不断，天数不增
-        new_streak = state.get("streak", 1)
-        print(f"STREAK_CONTINUE:{new_streak}")
-    else:
-        new_streak = 1
+    # 按「完成的计划日期」推进连续打卡（提前做也算 +1，中间没断就不清零）
+    for iso in arch:
+        state["history"][iso]["status"] = "done"
+    new_streak = _advance_streak(state, arch)
+    if state.get("last_confirm") == tiso and len(arch) == 1 and arch[0] <= tiso:
+        # 同一天重复确认同一天：不额外加天
+        pass
 
     for iso in arch:
         src = os.path.join(REPO_PLANS, f"{iso}.md")
@@ -2590,7 +2661,6 @@ def confirm(past_only=False):
         if os.path.exists(src):
             os.replace(src, dst_path)
         h_entry = state["history"][iso]
-        h_entry["status"] = "done"
         _finalize_archived_md(iso, dst_path, new_streak, h_entry)
         # Obsidian 镜像：把归档后的计划（含结算记录）移入 done/YYYY-MM/，并清掉进行中那一份
         if OBS_ENABLED:
@@ -2815,6 +2885,24 @@ def cmd_ahead(args):
     if ent.get("ahead"):
         print(f"[OK] 已提前生成 {tiso}：做完后双击「✅完成今日计划」；"
               f"到了那天不会再往桌面放计划文件。")
+
+
+def cmd_recount_streak(args):
+    """按已完成的计划日期重算连续打卡天数（用于修正历史偏差）。用法: --recount-streak [--apply]"""
+    st = load_state()
+    before = st.get("streak", 0)
+    apply = "--apply" in (args or [])
+    probe = dict(st)
+    probe["history"] = dict(st["history"])
+    cnt = recount_streak(probe)
+    print(f"按完成日期重算：连续 {cnt} 天（当前记录 {before} 天）")
+    if not apply:
+        print("只是预览，未写入。确认无误后加 --apply 生效。")
+        return
+    st["streak"] = probe["streak"]
+    st["streak_until"] = probe["streak_until"]
+    save_state(st)
+    print(f"[OK] 已更新为 {cnt} 天")
 
 
 def cmd_preview(args):
@@ -3312,6 +3400,8 @@ if __name__ == "__main__":
         main(force=True)
     elif "--show-plan" in args:
         cmd_show_plan()
+    elif "--recount-streak" in args:
+        cmd_recount_streak(args)
     elif "--preview" in args:
         cmd_preview(args)
     elif "--reopen" in args:
