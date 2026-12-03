@@ -2510,6 +2510,32 @@ def _finalize_archived_md(iso, dst_path, streak, h_entry):
 
 
 # ---------- 确认归档（done.ps1 调用：--confirm）----------
+def _streak_kept_despite_gap(state, last_iso, today):
+    """判断从 last_iso 到 today 之间是否「没有真正漏打卡」。
+
+    场景：提前把第二天、第三天的任务做了，但那几天没再点「完成」，
+    导致上次确认日不是昨天。只要中间每一天的计划都已经是 done，
+    就算作连续（暂停日不计），不重置天数。
+    """
+    if not last_iso:
+        return False
+    try:
+        d = date.fromisoformat(str(last_iso)) + timedelta(days=1)
+    except Exception:
+        return False
+    if d >= today:
+        return False
+    checked = 0
+    while d < today:
+        if not pause_reason(d):
+            ent = state["history"].get(d.isoformat()) or {}
+            if ent.get("status") != "done":
+                return False
+            checked += 1
+        d += timedelta(days=1)
+    return checked > 0
+
+
 def confirm(past_only=False):
     """past_only=True：仅归档今天之前的未确认计划（生成前的补确认弹窗用），
     并作废今天已自动生成的"延续计划"，使随后的重新生成按新题号出题。"""
@@ -2549,6 +2575,10 @@ def confirm(past_only=False):
         new_streak = state.get("streak", 1)
     elif last == (today - timedelta(days=1)).isoformat():
         new_streak = state.get("streak", 0) + 1
+    elif _streak_kept_despite_gap(state, last, today):
+        # 中间几天虽然没点「完成」，但计划都已经（提前）做完了 → 打卡不断，天数不增
+        new_streak = state.get("streak", 1)
+        print(f"STREAK_CONTINUE:{new_streak}")
     else:
         new_streak = 1
 
