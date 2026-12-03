@@ -18,14 +18,14 @@ function Write-Log([string]$Text) {
 $out = & $py -X utf8 (Join-Path $dir "gen_daily.py") --ahead 2>&1 | Out-String
 Write-Log $out.Trim()
 
-$l1 = "已提前生成明天的计划"
-$l2 = "确认时照常双击「✅完成今日计划」"
+$l1 = "已提前生成下一天的计划"
+$l2 = "做完后双击「✅完成今日计划」"
 if ($out -match "还没确认") {
     $l1 = "今天的计划还没确认"
-    $l2 = "先双击「✅完成今日计划」，再提前做明天"
-} elseif ($out -match "已经有计划") {
-    $l1 = "明天已经有计划了"
-    $l2 = "不重复生成"
+    $l2 = "先双击「✅完成今日计划」，再提前"
+} elseif ($out -match "还有 (\d{4}-\d{2}-\d{2}) 的计划没完成") {
+    $l1 = "还有 $($Matches[1]) 的计划没完成"
+    $l2 = "先确认它，再往后提前"
 } elseif ($out -match "暂停期") {
     $l1 = "当前处于暂停期"
     $l2 = "不生成计划"

@@ -2524,6 +2524,14 @@ def confirm(past_only=False):
     pend = sorted(d for d, h in state["history"].items()
                   if h.get("status", "pending") == "pending")
     arch = [d for d in pend if d <= tiso and (d < tiso or not past_only)]
+    if not arch and not past_only:
+        # 今天没有待确认的了：若昨天/今天用 --ahead 提前生成的“明天”还挂着，
+        # 再点一次「完成今日计划」就把最近的那一天也收掉（一次点击收一天）
+        ahead_pending = [d for d in pend
+                         if d > tiso and (state["history"].get(d) or {}).get("ahead")]
+        if ahead_pending:
+            arch = [ahead_pending[0]]
+            print(f"CONFIRM_AHEAD:{arch[0]}")
     if not arch:
         # 兜底：若今天计划尚未生成（如睡眠唤醒漏跑任务），双击「完成今日计划」自动补生成今日计划
         if not past_only and tiso not in state["history"]:
@@ -2596,7 +2604,8 @@ def confirm(past_only=False):
     print("CONFIRMED:" + ",".join(arch))
     print(f"STREAK:{state['streak']}")
     write_run_result({"result": "confirmed", "dates": arch,
-                      "streak": state["streak"], "past_only": past_only})
+                      "streak": state["streak"], "past_only": past_only,
+                      "ahead": bool(arch and arch[0] > tiso)})
 
 # ---------- 自定义计划命令 ----------
 def arg_value(args, name, default=None):
@@ -2722,37 +2731,50 @@ def cmd_reopen(args):
     main(force=True)
 
 
+def _pending_sorted(state):
+    """所有 pending 的日期，升序。"""
+    return sorted(d for d, h in state["history"].items()
+                  if h.get("status", "pending") == "pending")
+
+
+def next_open_date(state, start):
+    """从 start 起，找到第一个「还没有计划、也不在暂停期」的日期（最多向后找 90 天）。"""
+    d = start
+    for _ in range(90):
+        if not pause_reason(d) and d.isoformat() not in state["history"]:
+            return d
+        d += timedelta(days=1)
+    return None
+
+
 def cmd_ahead(args):
-    """提前生成未来某天的计划（默认明天）。用法: --ahead [1|2|3]
-    已确认过当天任务后再用；生成后那天不会再往桌面放计划。
+    """提前生成「下一个还没排计划的日子」。
+    用法: --ahead [最多跳过几天]；不带参数就是从明天起找第一个空档。
+    支持连续用：完成明天后，再点一次就生成后天。
     """
     global _FORCE_DATE
-    raw = arg_value(args, "--ahead", "1")
-    try:
-        n = int(raw)
-    except Exception:
-        n = 1
-    n = max(1, min(n, 3))
     real = date.today()
-    target = real + timedelta(days=n)
+    real_iso = real.isoformat()
+    st = load_state()
+
+    h_today = st["history"].get(real_iso) or {}
+    if h_today.get("status") == "pending":
+        print("今天的计划还没确认。提前生成会把同一道题重复排一遍，"
+              "请先双击「✅完成今日计划」确认今天的任务。")
+        return
+
+    target = next_open_date(st, real + timedelta(days=1))
+    if target is None:
+        print("未来 90 天内没有可生成计划的日期（可能都在暂停期）。")
+        return
     tiso = target.isoformat()
 
-    reason = pause_reason(target)
-    if reason:
-        print(f"⏸ {tiso} 处于暂停期（{reason}），不能提前生成。")
-        return
-    st = load_state()
-    h_today = st["history"].get(real.isoformat()) or {}
-    if h_today.get("status") == "pending":
-        print(f"今天的计划还没确认。提前生成会把同一道题重复排一遍，"
-              f"请先双击「✅完成今日计划」确认今天的任务。")
-        return
-    if tiso in st["history"]:
-        cur = st["history"][tiso]
-        print(f"{tiso} 已经有计划（状态：{cur.get('status')}），不重复生成。")
+    before = [d for d in _pending_sorted(st) if d < tiso]
+    if before:
+        print(f"还有 {before[0]} 的计划没完成，先确认它再往后提前生成。")
         return
 
-    print(f"正在提前生成 {tiso} 的计划（比今天晚 {n} 天）…")
+    print(f"正在提前生成 {tiso} 的计划…")
     _FORCE_DATE = target
     try:
         main(force=True)
@@ -2761,7 +2783,7 @@ def cmd_ahead(args):
     st2 = load_state()
     ent = st2["history"].get(tiso) or {}
     if ent.get("ahead"):
-        print(f"[OK] 已提前生成 {tiso}：确认时照常双击「✅完成今日计划」；"
+        print(f"[OK] 已提前生成 {tiso}：做完后双击「✅完成今日计划」；"
               f"到了那天不会再往桌面放计划文件。")
 
 
@@ -3115,23 +3137,55 @@ def cmd_sync_obsidian(args):
 
 
 def cmd_open(args=None):
-    """一键开启今日学习工作台：若今日未生成先生成 → VS Code 同时打开计划/练习.py/刷题笔记 → 浏览器打开题目页。
-    用法: --open [YYYY-MM-DD]（不给日期就是今天，可用来打开提前生成的那一天）
+    """一键开启学习工作台。用法: --open [YYYY-MM-DD]
+
+    自动滚动：
+      - 今天还没做 → 打开今天的计划；
+      - 今天已完成 → 打开「下一个待做」的日期；若那天还没生成，先自动生成；
+      - 也可以显式给日期，打开提前生成的那一天。
     """
+    global _FORCE_DATE
     import webbrowser
     val = arg_value(args or [], "--open")
-    try:
-        target = date.fromisoformat(val) if val else date.today()
-    except Exception:
-        target = date.today()
+    st = load_state()
+    today = date.today()
+    today_iso = today.isoformat()
+
+    if val:
+        try:
+            target = date.fromisoformat(val)
+        except Exception:
+            target = today
+    else:
+        h_today = st["history"].get(today_iso) or {}
+        if h_today.get("status") == "done":
+            # 今天已经完成 → 接着做下一个待做的那天
+            fut = [d for d in _pending_sorted(st) if d > today_iso]
+            if fut:
+                target = date.fromisoformat(fut[0])
+            else:
+                nxt = next_open_date(st, today + timedelta(days=1))
+                if nxt:
+                    print(f"今天已完成，正在生成 {nxt.isoformat()} 的计划…")
+                    _FORCE_DATE = nxt
+                    try:
+                        main(force=True)
+                    finally:
+                        _FORCE_DATE = None
+                    st = load_state()
+                    target = nxt
+                else:
+                    target = today
+        else:
+            target = today
+
     tiso = target.isoformat()
     reason = pause_reason(target)
     if reason:
         print(f"⏸ {tiso} 处于暂停期（{reason}）：不生成计划，也不打开工作台。")
         write_run_result({"result": "paused", "date": tiso, "reason": reason})
         return
-    st = load_state()
-    if tiso not in st["history"] and target == date.today():
+    if tiso not in st["history"] and target == today:
         main(force=True)
         st = load_state()
     h = st["history"].get(tiso) or {}
@@ -3140,7 +3194,8 @@ def cmd_open(args=None):
     topic = lc_entry(qi)[0]
     num, qname, slug = qmeta[0], qmeta[1], qmeta[2]
     prac_full, _ = _find_practice_file(tiso, num, slug)
-    note_path = ensure_lc_note(qmeta, topic, tiso, prac_full)
+    # ML 冲刺日不排算法，不建笔记；没有笔记库时 ensure_lc_note 会返回 None
+    note_path = None if h.get("no_lc") else ensure_lc_note(qmeta, topic, tiso, prac_full)
     dp = os.path.join(desktop_dir(), f"学习计划_{tiso}.md")
     plan_file = dp if os.path.exists(dp) else os.path.join(REPO_PLANS, f"{tiso}.md")
     if not os.path.exists(plan_file):
@@ -3149,15 +3204,15 @@ def cmd_open(args=None):
             plan_file = done_file
 
     # 用 Obsidian 库里的版本优先（你在 Obsidian 里看笔记），否则回退到仓库版本
-    prac_obs = os.path.join(OBS_PRAC, os.path.basename(prac_full))
-    note_obs = os.path.join(OBS_LC_NOTES, os.path.basename(note_path))
+    prac_obs = os.path.join(OBS_PRAC, os.path.basename(prac_full)) if prac_full else ""
+    note_obs = os.path.join(OBS_LC_NOTES, os.path.basename(note_path)) if note_path else ""
     plan_obs = os.path.join(OBS_PLANS, f"{tiso}.md")
     if not os.path.exists(plan_obs):
         plan_obs = os.path.join(OBS_DONE, tiso[:7], f"{tiso}.md")
     plan_file = plan_obs if (OBS_ENABLED and os.path.exists(plan_obs)) else plan_file
-    if OBS_ENABLED and os.path.exists(note_obs):
+    if OBS_ENABLED and note_obs and os.path.exists(note_obs):
         note_path = note_obs
-    if OBS_ENABLED and os.path.exists(prac_obs):
+    if OBS_ENABLED and prac_obs and os.path.exists(prac_obs):
         prac_full = prac_obs
 
     files_to_open = [p for p in (plan_file, prac_full, note_path) if p and os.path.exists(p)]

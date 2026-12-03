@@ -107,7 +107,11 @@ if ($l1) {
     $n = $dates.Count
     $streak = $rr.streak
     $acTag = if ($acVerified) { "✅ 本地 AC 已验证 ｜ " } else { "" }
-    $l1 = "已确认完成，$n 份计划已归档（刷题笔记已标 AC）"
+    if ($rr.ahead) {
+        $l1 = "已归档提前做的那天（$($dates -join ' ')）"
+    } else {
+        $l1 = "已确认完成，$n 份计划已归档（刷题笔记已标 AC）"
+    }
     $pushed = $false
     try {
         if (Test-Path (Join-Path $repo ".git")) {
